@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-TW">
   <head>
     <meta charset="UTF-8" />
@@ -1155,7 +1155,10 @@
     <div
       id="dataCollectionModal"
       class="modal-overlay hidden"
-      onclick="event.preventDefault(); event.stopPropagation();"
+      onclick="
+        event.preventDefault()
+        event.stopPropagation()
+      "
     >
       <div class="modal-content" onclick="event.stopPropagation()">
         <div class="modal-header">
@@ -1450,6 +1453,14 @@
           </div>
         </div>
 
+        <div
+          id="reservationSuspensionNotice"
+          class="form-section hidden"
+          role="status"
+          aria-live="polite"
+          style="background: #fff3cd; border: 1px solid #ffc107; color: #856404"
+        ></div>
+
         <!-- 載入中 -->
         <div id="loadingMessage" class="loading">
           <div class="spinner"></div>
@@ -1614,7 +1625,7 @@
         font-size: 12px;
       "
     >
-      保留座位申請 v1.0.0.35
+      保留座位申請 v1.0.0.36
     </footer>
 
     <script>
@@ -1636,6 +1647,7 @@
       let seatCount = 1
       let currentUser = null
       let currentReservation = null
+      let reservationSuspended = false
 
       // 個人資料收集政策相關變數
       let policyAgreed = false // 每次進入頁面都重置為false
@@ -1677,7 +1689,7 @@
             "Checkbox狀態:",
             checkbox.checked,
             "按鈕disabled:",
-            agreeBtn.disabled
+            agreeBtn.disabled,
           )
         }
 
@@ -1742,7 +1754,7 @@
           await checkExistingReservation()
 
           // 只在沒有現有預約時才顯示個人資料收集政策
-          if (!currentReservation) {
+          if (!currentReservation && !reservationSuspended) {
             showPolicyOnPageLoad()
           } else {
             // 如果有現有預約，自動視為已同意政策（因為之前申請時已同意過）
@@ -1814,7 +1826,7 @@
                 Pragma: "no-cache",
                 Expires: "0",
               },
-            }
+            },
           )
 
           console.log("預約檢查回應狀態:", response.status)
@@ -1837,7 +1849,7 @@
               console.log("解析的JSON結果:", result)
             } catch (parseError) {
               console.warn("JSON解析失敗:", parseError)
-              showReservationForm()
+              await showReservationFormIfNotSuspended()
               return
             }
 
@@ -1850,7 +1862,7 @@
               console.log("沒有現有預約")
               currentReservation = null
               hideExistingReservation()
-              showReservationForm()
+              await showReservationFormIfNotSuspended()
             }
           } else {
             // 錯誤回應，檢查是否包含預約信息
@@ -1858,7 +1870,7 @@
               "API回傳錯誤，狀態碼:",
               response.status,
               "內容:",
-              responseText
+              responseText,
             )
 
             // 嘗試解析錯誤回應中的JSON（有些錯誤回應可能包含預約信息）
@@ -1870,7 +1882,7 @@
               if (errorResult.reservation) {
                 console.log(
                   "在錯誤回應中發現預約信息:",
-                  errorResult.reservation
+                  errorResult.reservation,
                 )
                 currentReservation = errorResult.reservation
                 displayExistingReservation(errorResult.reservation)
@@ -1909,15 +1921,52 @@
               console.log("沒有預約相關錯誤，顯示預約表單")
               currentReservation = null
               hideExistingReservation()
-              showReservationForm()
+              await showReservationFormIfNotSuspended()
             }
           }
         } catch (error) {
           console.error("檢查現有預約失敗:", error)
           currentReservation = null
           hideExistingReservation()
-          showReservationForm()
+          await showReservationFormIfNotSuspended()
         }
+      }
+
+      async function showReservationFormIfNotSuspended() {
+        try {
+          const response = await fetch(
+            `${API_BASE_URL}/active-suspension/${encodeURIComponent(currentUser.userId)}`,
+            { cache: "no-store" },
+          )
+          if (!response.ok) {
+            throw new Error(`停約狀態查詢失敗（${response.status}）`)
+          }
+
+          const result = await response.json()
+          reservationSuspended = Boolean(result.isSuspended)
+          if (reservationSuspended) {
+            showReservationSuspensionNotice(result.message)
+            hideReservationForm()
+            return
+          }
+          document
+            .getElementById("reservationSuspensionNotice")
+            .classList.add("hidden")
+          showReservationForm()
+        } catch (error) {
+          console.error("檢查停約狀態失敗:", error)
+          reservationSuspended = true
+          hideReservationForm()
+          showReservationSuspensionNotice(
+            "目前無法確認是否開放預約，請稍後重新整理頁面。",
+          )
+        }
+      }
+
+      function showReservationSuspensionNotice(message) {
+        const notice = document.getElementById("reservationSuspensionNotice")
+        notice.textContent = message
+        notice.classList.remove("hidden")
       }
 
       // 顯示現有預約
@@ -1965,10 +2014,10 @@
 
         // 更新背景色
         const reservationElement = document.getElementById(
-          "existingReservation"
+          "existingReservation",
         )
         const detailsDiv = reservationElement.querySelector(
-          "div[style*='background']"
+          "div[style*='background']",
         )
         if (detailsDiv) {
           detailsDiv.style.background = backgroundColor
@@ -2024,7 +2073,7 @@
 
           if (response.ok) {
             showCancelSuccessAnimation()
-            setTimeout(() => {
+            setTimeout(async () => {
               // 取消成功後，直接關閉視窗
               if (liffInitialized && liff.isInClient()) {
                 try {
@@ -2036,7 +2085,7 @@
                     .getElementById("cancelSuccessAnimation")
                     .classList.add("hidden")
                   hideExistingReservation()
-                  showReservationForm()
+                  await showReservationFormIfNotSuspended()
                   currentReservation = null
                   policyAgreed = false
                   showDataCollectionPolicy()
@@ -2047,7 +2096,7 @@
                   .getElementById("cancelSuccessAnimation")
                   .classList.add("hidden")
                 hideExistingReservation()
-                showReservationForm()
+                await showReservationFormIfNotSuspended()
                 currentReservation = null
                 policyAgreed = false
                 showDataCollectionPolicy()
@@ -2239,7 +2288,7 @@
             s?.seq ??
               s?.minSequence ??
               s?.stopSequence ??
-              Number.POSITIVE_INFINITY
+              Number.POSITIVE_INFINITY,
           )
 
         const seenNames = new Set()
@@ -2325,7 +2374,7 @@
 
         // 如果有其他路線，顯示預設顏色圖例
         const hasOtherRoutes = Array.from(availableRoutes).some(
-          (route) => !["208802", "2088A2", "2088B2"].includes(route)
+          (route) => !["208802", "2088A2", "2088B2"].includes(route),
         )
 
         if (hasOtherRoutes) {
@@ -2515,7 +2564,7 @@
           showError(
             "請輸入正確的手機號碼格式（09xxxxxxxx）",
             "phoneError",
-            "passengerPhone"
+            "passengerPhone",
           )
           return false
         }
@@ -2551,7 +2600,7 @@
           showError(
             "上車站牌與下車站牌不能相同",
             "destStopError",
-            "destStopDisplay"
+            "destStopDisplay",
           )
           valid = false
         } else {
@@ -2606,7 +2655,7 @@
           showError(
             "請輸入正確的手機號碼格式（09xxxxxxxx）",
             "phoneError",
-            "passengerPhone"
+            "passengerPhone",
           )
           return false
         }
@@ -2670,7 +2719,7 @@
           showError(
             "上車站牌與下車站牌不能相同",
             "destStopError",
-            "destStopDisplay"
+            "destStopDisplay",
           )
           valid = false
         } else {
@@ -2786,7 +2835,7 @@
           showError(
             "乘車站牌僅於每日 17:30–17:50 開放選擇",
             "keepStopError",
-            "keepStopDisplay"
+            "keepStopDisplay",
           )
           return
         }
@@ -2798,7 +2847,7 @@
           showError(
             "下車站牌僅於每日 17:30–17:50 開放選擇",
             "destStopError",
-            "destStopDisplay"
+            "destStopDisplay",
           )
           return
         }

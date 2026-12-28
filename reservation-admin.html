@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>都會之星預約管理</title>
+    <style>
+      body { font-family: sans-serif; background: #f3f6f9; color: #233; margin: 0; }
+      main { max-width: 900px; margin: 24px auto; padding: 0 16px; }
+      section { background: white; border-radius: 8px; padding: 20px; margin: 16px 0; box-shadow: 0 1px 5px #ccd; }
+      label { display: block; margin: 12px 0 4px; font-weight: bold; }
+      input, textarea { box-sizing: border-box; width: 100%; padding: 9px; border: 1px solid #aaa; border-radius: 4px; font: inherit; }
+      textarea { min-height: 100px; }
+      button { padding: 9px 14px; margin: 8px 8px 0 0; cursor: pointer; }
+      .row { border-top: 1px solid #ddd; padding: 12px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+      .recipient-list { max-height: 300px; overflow-y: auto; border: 1px solid #ccc; padding: 8px; }
+      .recipient-item { margin: 4px 0; font-weight: normal; overflow-wrap: anywhere; }
+      .recipient-item input { width: auto; margin-right: 8px; }
+      #notice { color: #a22; white-space: pre-wrap; }
+      progress { width: 100%; }
+      [hidden] { display: none !important; }
+      .line-preview-bubble { max-width: 80%; margin: 12px 0; padding: 12px; border-radius: 14px; background: #8de055; overflow-wrap: anywhere; white-space: pre-wrap; }
+      .line-preview-image { display: block; max-width: 100%; max-height: 320px; margin-top: 8px; border-radius: 8px; }
+      .message-preview-modal { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 16px; background: rgba(0,0,0,.55); }
+      .message-preview-content { width: min(480px, 100%); max-height: 85vh; overflow: auto; padding: 20px; border-radius: 10px; background: #fff; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>都會之星預約管理</h1>
+      <p id="notice" role="status" aria-live="polite"></p>
+      <section id="login">
+        <h2>管理員驗證</h2>
+        <p>驗證碼將傳送至管理員的 LINE，五分鐘內有效。</p>
+        <button id="sendCode" type="button">傳送驗證碼</button>
+        <form id="verifyForm">
+          <label for="code">六位驗證碼</label>
+          <input id="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required />
+          <button type="submit">登入</button>
+        </form>
+      </section>
+      <div id="admin" hidden>
+        <button id="logout" type="button">登出</button>
+        <section>
+          <h2>停止預約時段</h2>
+          <p>在起始時間（含）至結束時間（不含）禁止送出申請。時間使用此裝置的時區；重疊時段顯示最早開始者的訊息。</p>
+          <form id="suspensionForm">
+            <input id="editing" type="hidden" />
+            <label for="start">開始日期時間</label><input id="start" type="datetime-local" required />
+            <label for="end">結束日期時間</label><input id="end" type="datetime-local" required />
+            <label for="suspensionScope">適用對象</label>
+            <select id="suspensionScope">
+              <option value="all">正式：所有使用者</option>
+              <option value="test">測試：僅指定的管理員 LINE 使用者</option>
+            </select>
+            <label for="suspensionMessage">停約通知訊息</label><textarea id="suspensionMessage" maxlength="2000" required></textarea>
+            <button type="submit">儲存</button><button type="button" id="clear">清除</button>
+          </form>
+          <div id="suspensions"></div>
+        </section>
+        <section>
+          <h2>群發通知</h2>
+          <p>請從 PublicUsers 非「刪除」的使用者中選擇收件人，依各使用者的 LINE 頻道發送。成功表示 LINE API 接受，不保證對方已收到。網路中斷等不確定結果會另外列出，不會自動重發。</p>
+          <form id="broadcastForm">
+            <h3>收件人</h3>
+            <button type="button" id="selectAll">全選</button><button type="button" id="selectNone">取消全選</button><button type="button" id="reloadRecipients">重新載入</button>
+            <label for="recipientSearch">依名稱搜尋</label>
+            <input id="recipientSearch" type="search" placeholder="輸入使用者名稱" autocomplete="off" />
+            <p id="recipientCount" aria-live="polite"></p>
+            <div id="recipientList" class="recipient-list"></div>
+            <label for="broadcastMessage">訊息文字（可留空）</label><textarea id="broadcastMessage" maxlength="5000"></textarea>
+            <label for="broadcastImageFile">圖片（選填，JPEG/PNG，最多 10 MB）</label>
+            <input id="broadcastImageFile" type="file" accept="image/jpeg,image/png" onchange="uploadBroadcastImage(this)" />
+            <img id="broadcastImagePreview" class="line-preview-image" alt="群發圖片預覽" hidden />
+            <button type="button" id="removeBroadcastImage" onclick="clearBroadcastImage()">移除圖片</button>
+            <button type="button" id="previewBroadcast" onclick="previewBroadcastMessage()">👁 預覽訊息</button>
+            <button id="broadcastButton" type="submit">確認並開始群發</button>
+          </form>
+          <div id="progressPanel" hidden>
+            <h3>發送進度</h3>
+            <progress id="progress" max="1" value="0"></progress>
+            <p id="progressText" aria-live="polite"></p>
+          </div>
+          <div id="broadcastPreviewModal" class="message-preview-modal" role="dialog" aria-modal="true" aria-labelledby="broadcastPreviewTitle" hidden>
+            <div class="message-preview-content">
+              <h3 id="broadcastPreviewTitle">群發訊息預覽</h3>
+              <p id="broadcastPreviewRecipients"></p>
+              <div id="broadcastPreviewContent"></div>
+              <button type="button" onclick="closeBroadcastPreview()">關閉</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+    <script src="message-image-utils.js"></script>
+    <script>
+      let broadcastImageUrl = ""
+      let broadcastImagePreviewUrl = ""
+      let broadcastImageUploading = false
+      let broadcastImageUploadId = 0
+      let broadcastLocked = false
+      const base = (["localhost", "127.0.0.1"].includes(window.location.hostname)
+        ? window.location.origin + "/api"
+        : "https://35.221.146.143.nip.io/linehook") + "/reservation-admin"
+      const $ = id => document.getElementById(id)
+      let token = sessionStorage.getItem("reservationAdminToken")
+      let pollTimer
+      function notice(message) { $("notice").textContent = message }
+      function updateBroadcastButton() {
+        $("broadcastButton").disabled = broadcastLocked || broadcastImageUploading
+      }
+      async function api(path, options = {}) {
+        const headers = { ...options.headers }
+        if (options.body && !(options.body instanceof FormData)) headers["Content-Type"] = "application/json"
+        if (token) headers.Authorization = `Reservation ${token}`
+        const response = await fetch(base + path, { ...options, headers, cache: "no-store" })
+        if (response.status === 401 && token) {
+          token = null
+          sessionStorage.removeItem("reservationAdminToken")
+          showLogin()
+        }
+        if (!response.ok) {
+          let message = `操作失敗（${response.status}）`
+          try { message = (await response.json()).message || message } catch (_) {}
+          const error = new Error(message)
+          error.status = response.status
+          throw error
+        }
+        return response.status === 204 ? null : response.json()
+      }
+      function showLogin() {
+        clearTimeout(pollTimer)
+        $("admin").hidden = true
+        $("login").hidden = false
+      }
+      async function showAdmin() {
+        await loadSuspensions()
+        await loadRecipients()
+        $("login").hidden = true
+        $("admin").hidden = false
+        const id = sessionStorage.getItem("reservationBroadcastId")
+        if (id) await updateProgress(id)
+      }
+      function localValue(value) {
+        const d = new Date(value)
+        const pad = n => String(n).padStart(2, "0")
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+      }
+      function resetForm() { $("suspensionForm").reset(); $("editing").value = "" }
+      async function loadSuspensions() {
+        const items = await api("/suspensions")
+        const list = $("suspensions")
+        list.replaceChildren()
+        for (const item of items) {
+          const row = document.createElement("div")
+          row.className = "row"
+          const text = document.createElement("div")
+          text.textContent = `【${item.isTest ? "測試：僅管理員" : "正式：所有使用者"}】${new Date(item.startsAt).toLocaleString()} ～ ${new Date(item.endsAt).toLocaleString()}\n${item.message}`
+          const edit = document.createElement("button")
+          edit.type = "button"; edit.textContent = "編輯"
+          edit.onclick = () => {
+            $("editing").value = item.id
+            $("start").value = localValue(item.startsAt)
+            $("end").value = localValue(item.endsAt)
+            $("suspensionScope").value = item.isTest ? "test" : "all"
+            $("suspensionMessage").value = item.message
+            $("start").focus()
+          }
+          const del = document.createElement("button")
+          del.type = "button"; del.textContent = "刪除"
+          del.onclick = async () => {
+            if (!confirm("確定刪除此停約時段？")) return
+            try { await api(`/suspensions/${item.id}`, { method: "DELETE" }); await loadSuspensions(); notice("已刪除。") }
+            catch (err) { notice(err.message) }
+          }
+          row.append(text, edit, del); list.append(row)
+        }
+        if (!items.length) list.textContent = "目前沒有停約時段。"
+      }
+      $("sendCode").onclick = async () => {
+        $("sendCode").disabled = true
+        try { const result = await api("/code", { method: "POST" }); notice(result.message) }
+        catch (err) { notice(err.message) }
+        finally { $("sendCode").disabled = false }
+      }
+      $("verifyForm").onsubmit = async event => {
+        event.preventDefault()
+        try {
+          const result = await api("/verify", { method: "POST", body: JSON.stringify({ code: $("code").value }) })
+          token = result.token; sessionStorage.setItem("reservationAdminToken", token); $("code").value = ""
+          await showAdmin(); notice("登入成功。")
+        } catch (err) { notice(err.message) }
+      }
+      $("logout").onclick = async () => {
+        try { await api("/logout", { method: "POST" }) } catch (err) { notice(err.message) }
+        token = null; sessionStorage.removeItem("reservationAdminToken"); showLogin()
+      }
+      $("clear").onclick = resetForm
+      $("suspensionForm").onsubmit = async event => {
+        event.preventDefault()
+        const start = new Date($("start").value), end = new Date($("end").value)
+        if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start) {
+          notice("結束時間必須晚於開始時間。"); return
+        }
+        const id = $("editing").value
+        try {
+          await api(id ? `/suspensions/${id}` : "/suspensions", {
+            method: id ? "PUT" : "POST",
+            body: JSON.stringify({ startsAt: start.toISOString(), endsAt: end.toISOString(), message: $("suspensionMessage").value, isTest: $("suspensionScope").value === "test" })
+          })
+          resetForm(); await loadSuspensions(); notice("已儲存停約時段。")
+        } catch (err) { notice(err.message) }
+      }
+      function selectedRecipients() {
+        return Array.from(document.querySelectorAll("#recipientList input[type=checkbox]:checked"), input => input.value)
+      }
+      function updateRecipientCount() {
+        $("recipientCount").textContent = `已選擇 ${selectedRecipients().length} / ${$("recipientList").querySelectorAll("input[type=checkbox]").length} 人`
+      }
+      async function uploadBroadcastImage(input) {
+        const file = input.files && input.files[0]
+        if (!file) return
+        const uploadId = ++broadcastImageUploadId
+        broadcastImageUploading = true
+        updateBroadcastButton()
+        try {
+          const previewFile = await prepareLineImagePreview(file)
+          const form = new FormData()
+          form.append("originalFile", file)
+          form.append("previewFile", previewFile)
+          const result = await api("/images", { method: "POST", body: form })
+          if (uploadId !== broadcastImageUploadId) return
+          broadcastImageUrl = result.imageUrl
+          broadcastImagePreviewUrl = result.previewImageUrl
+          $("broadcastImagePreview").src = result.imageUrl
+          $("broadcastImagePreview").hidden = false
+          notice("圖片已上傳，可預覽或發送。")
+        } catch (err) {
+          if (uploadId === broadcastImageUploadId) {
+            clearBroadcastImage()
+            notice(`圖片上傳失敗：${err.message}`)
+          }
+        } finally {
+          if (uploadId === broadcastImageUploadId) {
+            broadcastImageUploading = false
+            updateBroadcastButton()
+          }
+        }
+      }
+      function clearBroadcastImage() {
+        broadcastImageUploadId++
+        broadcastImageUploading = false
+        broadcastImageUrl = ""
+        broadcastImagePreviewUrl = ""
+        $("broadcastImageFile").value = ""
+        $("broadcastImagePreview").removeAttribute("src")
+        $("broadcastImagePreview").hidden = true
+        updateBroadcastButton()
+      }
+      function previewBroadcastMessage() {
+        if (broadcastImageUploading) { notice("圖片仍在上傳，請稍候再預覽。"); return }
+        const message = $("broadcastMessage").value.trim()
+        if (!message && !broadcastImageUrl) { notice("請先輸入訊息或上傳圖片。"); return }
+        const content = $("broadcastPreviewContent")
+        content.replaceChildren()
+        const bubble = document.createElement("div")
+        bubble.className = "line-preview-bubble"
+        if (message) {
+          const text = document.createElement("div")
+          text.textContent = message
+          bubble.append(text)
+        }
+        if (broadcastImageUrl) {
+          const image = document.createElement("img")
+          image.className = "line-preview-image"
+          image.src = broadcastImageUrl
+          image.alt = "群發圖片"
+          bubble.append(image)
+        }
+        content.append(bubble)
+        $("broadcastPreviewRecipients").textContent = `收件人：${selectedRecipients().length} 人。此預覽不會傳送 LINE 訊息。`
+        $("broadcastPreviewModal").hidden = false
+      }
+      function closeBroadcastPreview() { $("broadcastPreviewModal").hidden = true }
+      async function loadRecipients() {
+        const recipients = await api("/recipients")
+        const selected = new Set(selectedRecipients())
+        const list = $("recipientList")
+        list.replaceChildren()
+        for (const recipient of recipients) {
+          const label = document.createElement("label")
+          label.className = "recipient-item"
+          const checkbox = document.createElement("input")
+          checkbox.type = "checkbox"; checkbox.value = recipient.id
+          checkbox.checked = selected.has(recipient.id)
+          checkbox.onchange = updateRecipientCount
+          const text = document.createElement("span")
+          text.textContent = `${recipient.name} (${recipient.userId} / ${recipient.channelId})`
+          label.dataset.name = (recipient.name || "").toLocaleLowerCase()
+          label.append(checkbox, text)
+          list.append(label)
+        }
+        if (!recipients.length) list.textContent = "沒有可發送的使用者。"
+        filterRecipients()
+        updateRecipientCount()
+      }
+      function filterRecipients() {
+        const query = $("recipientSearch").value.trim().toLocaleLowerCase()
+        $("recipientList").querySelectorAll(".recipient-item").forEach(item => {
+          item.hidden = !item.dataset.name.includes(query)
+        })
+      }
+      $("recipientSearch").oninput = filterRecipients
+      $("selectAll").onclick = () => {
+        $("recipientList").querySelectorAll("input[type=checkbox]").forEach(input => { input.checked = true })
+        updateRecipientCount()
+      }
+      $("selectNone").onclick = () => {
+        $("recipientList").querySelectorAll("input[type=checkbox]").forEach(input => { input.checked = false })
+        updateRecipientCount()
+      }
+      $("reloadRecipients").onclick = async () => {
+        try { await loadRecipients(); notice("已重新載入收件人。") } catch (err) { notice(err.message) }
+      }
+      $("broadcastForm").onsubmit = async event => {
+        event.preventDefault()
+        const recipientIds = selectedRecipients()
+        if (!recipientIds.length) { notice("請先選擇收件人。"); return }
+        if (broadcastImageUploading) { notice("圖片仍在上傳，請稍候再發送。"); return }
+        if (!$("broadcastMessage").value.trim() && !broadcastImageUrl) { notice("請先輸入訊息或上傳圖片。"); return }
+        if (!confirm(`確定要向選取的 ${recipientIds.length} 位收件人發送此訊息？此操作會實際傳送 LINE 通知。`)) return
+        broadcastLocked = true
+        updateBroadcastButton()
+        try {
+          const result = await api("/broadcasts", { method: "POST", body: JSON.stringify({
+            message: $("broadcastMessage").value,
+            imageUrl: broadcastImageUrl || null,
+            imagePreviewUrl: broadcastImagePreviewUrl || null,
+            recipientIds
+          }) })
+          sessionStorage.setItem("reservationBroadcastId", result.id)
+          await updateProgress(result.id)
+        } catch (err) {
+          if (err.status === 400 || err.status === 401) {
+            notice(err.message)
+            broadcastLocked = false
+            updateBroadcastButton()
+          } else {
+            notice(`群發請求未能確認：${err.message}。可能已開始發送，請勿重複操作，並聯絡系統管理員確認。`)
+            broadcastLocked = true
+            updateBroadcastButton()
+          }
+        }
+      }
+      async function updateProgress(id) {
+        clearTimeout(pollTimer)
+        try {
+          const p = await api(`/broadcasts/${id}`)
+          $("progressPanel").hidden = false
+          $("progress").max = p.total || 1
+          $("progress").value = p.total - p.pending
+          $("progressText").textContent = `狀態：${p.status}；總數 ${p.total}，成功 ${p.success}，失敗 ${p.failed}，結果不明 ${p.unknown}，待處理 ${p.pending}`
+          const active = p.status === "queued" || p.status === "running"
+          broadcastLocked = active || (p.status === "failed" && p.pending > 0)
+          updateBroadcastButton()
+          if (p.status === "failed") notice("群發作業中斷，請勿重複發送，請聯絡系統管理員確認。")
+          if (active) pollTimer = setTimeout(() => updateProgress(id), 2000)
+        } catch (err) {
+          notice(`進度讀取失敗：${err.message}。系統會繼續嘗試讀取；請勿重複發送。`)
+          broadcastLocked = true
+          updateBroadcastButton()
+          if (token) pollTimer = setTimeout(() => updateProgress(id), 5000)
+        }
+      }
+      if (token) showAdmin().catch(err => notice(err.message))
+    </script>
+  </body>
+</html>
