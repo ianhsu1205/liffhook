@@ -1945,7 +1945,7 @@
           const result = await response.json()
           reservationSuspended = Boolean(result.isSuspended)
           if (reservationSuspended) {
-            showReservationSuspensionNotice(result.message)
+            showReservationSuspensionNotice(result.message, result.imageUrl)
             hideReservationForm()
             return
           }
@@ -1963,9 +1963,16 @@
         }
       }
 
-      function showReservationSuspensionNotice(message) {
+      function showReservationSuspensionNotice(message, imageUrl) {
         const notice = document.getElementById("reservationSuspensionNotice")
         notice.textContent = message
+        if (imageUrl) {
+          const image = document.createElement("img")
+          image.src = imageUrl
+          image.alt = "停約通知圖片"
+          image.style.cssText = "display:block;max-width:100%;height:auto;margin-top:12px"
+          notice.appendChild(image)
+        }
         notice.classList.remove("hidden")
       }
 
@@ -2915,6 +2922,12 @@
               }
             }, 3000)
           } else {
+            if (response.status === 503 && result?.isSuspended) {
+              reservationSuspended = true
+              hideReservationForm()
+              showReservationSuspensionNotice(result.message, result.imageUrl)
+              return
+            }
             // 失敗 - 檢查是否為預約衝突
             const errorMessage =
               (result && (result.message || result.error || result.title)) ||

@@ -54,7 +54,11 @@
               <option value="test">測試：僅指定的管理員 LINE 使用者</option>
             </select>
             <label for="suspensionMessage">停約通知訊息</label><textarea id="suspensionMessage" maxlength="2000" required></textarea>
-            <button type="submit">儲存</button><button type="button" id="clear">清除</button>
+            <label for="suspensionImageFile">停約圖片（選填，JPEG/PNG，最多 10 MB）</label>
+            <input id="suspensionImageFile" type="file" accept="image/jpeg,image/png" onchange="uploadSuspensionImage(this)" />
+            <img id="suspensionImagePreview" class="line-preview-image" alt="停約圖片預覽" hidden />
+            <button type="button" onclick="clearSuspensionImage()">移除圖片</button>
+            <button id="suspensionSave" type="submit">儲存</button><button type="button" id="clear">清除</button>
           </form>
           <div id="suspensions"></div>
         </section>
@@ -99,6 +103,10 @@
       let broadcastImageUploading = false
       let broadcastImageUploadId = 0
       let broadcastLocked = false
+      let suspensionImageUrl = ""
+      let suspensionImagePreviewUrl = ""
+      let suspensionImageUploading = false
+      let suspensionImageUploadId = 0
       const base = (["localhost", "127.0.0.1"].includes(window.location.hostname)
         ? window.location.origin + "/api"
         : "https://35.221.146.143.nip.io/linehook") + "/reservation-admin"
@@ -146,7 +154,55 @@
         const pad = n => String(n).padStart(2, "0")
         return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
       }
-      function resetForm() { $("suspensionForm").reset(); $("editing").value = "" }
+      function clearSuspensionImage() {
+        suspensionImageUploadId++
+        suspensionImageUploading = false
+        suspensionImageUrl = ""
+        suspensionImagePreviewUrl = ""
+        $("suspensionImageFile").value = ""
+        $("suspensionImagePreview").removeAttribute("src")
+        $("suspensionImagePreview").hidden = true
+        $("suspensionSave").disabled = false
+      }
+      function setSuspensionImage(imageUrl, previewUrl) {
+        clearSuspensionImage()
+        suspensionImageUrl = imageUrl || ""
+        suspensionImagePreviewUrl = previewUrl || ""
+        if (suspensionImageUrl) {
+          $("suspensionImagePreview").src = suspensionImageUrl
+          $("suspensionImagePreview").hidden = false
+        }
+      }
+      async function uploadSuspensionImage(input) {
+        const file = input.files && input.files[0]
+        if (!file) return
+        const uploadId = ++suspensionImageUploadId
+        const previousImageUrl = suspensionImageUrl
+        const previousPreviewUrl = suspensionImagePreviewUrl
+        suspensionImageUploading = true
+        $("suspensionSave").disabled = true
+        try {
+          const previewFile = await prepareLineImagePreview(file)
+          const form = new FormData()
+          form.append("originalFile", file)
+          form.append("previewFile", previewFile)
+          const result = await api("/images", { method: "POST", body: form })
+          if (uploadId !== suspensionImageUploadId) return
+          setSuspensionImage(result.imageUrl, result.previewImageUrl)
+          notice("停約圖片已上傳。")
+        } catch (err) {
+          if (uploadId === suspensionImageUploadId) {
+            setSuspensionImage(previousImageUrl, previousPreviewUrl)
+            notice(`圖片上傳失敗：${err.message}`)
+          }
+        } finally {
+          if (uploadId === suspensionImageUploadId) {
+            suspensionImageUploading = false
+            $("suspensionSave").disabled = false
+          }
+        }
+      }
+      function resetForm() { $("suspensionForm").reset(); $("editing").value = ""; clearSuspensionImage() }
       async function loadSuspensions() {
         const items = await api("/suspensions")
         const list = $("suspensions")
@@ -164,6 +220,7 @@
             $("end").value = localValue(item.endsAt)
             $("suspensionScope").value = item.isTest ? "test" : "all"
             $("suspensionMessage").value = item.message
+            setSuspensionImage(item.imageUrl, item.imagePreviewUrl)
             $("start").focus()
           }
           const del = document.createElement("button")
@@ -173,7 +230,15 @@
             try { await api(`/suspensions/${item.id}`, { method: "DELETE" }); await loadSuspensions(); notice("已刪除。") }
             catch (err) { notice(err.message) }
           }
-          row.append(text, edit, del); list.append(row)
+          row.append(text)
+          if (item.imageUrl) {
+            const image = document.createElement("img")
+            image.className = "line-preview-image"
+            image.alt = "停約圖片"
+            image.src = item.imageUrl
+            row.append(image)
+          }
+          row.append(edit, del); list.append(row)
         }
         if (!items.length) list.textContent = "目前沒有停約時段。"
       }
@@ -198,6 +263,7 @@
       $("clear").onclick = resetForm
       $("suspensionForm").onsubmit = async event => {
         event.preventDefault()
+        if (suspensionImageUploading) { notice("圖片仍在上傳，請稍候再儲存。"); return }
         const start = new Date($("start").value), end = new Date($("end").value)
         if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start) {
           notice("結束時間必須晚於開始時間。"); return
@@ -206,7 +272,7 @@
         try {
           await api(id ? `/suspensions/${id}` : "/suspensions", {
             method: id ? "PUT" : "POST",
-            body: JSON.stringify({ startsAt: start.toISOString(), endsAt: end.toISOString(), message: $("suspensionMessage").value, isTest: $("suspensionScope").value === "test" })
+            body: JSON.stringify({ startsAt: start.toISOString(), endsAt: end.toISOString(), message: $("suspensionMessage").value, isTest: $("suspensionScope").value === "test", imageUrl: suspensionImageUrl || null, imagePreviewUrl: suspensionImagePreviewUrl || null })
           })
           resetForm(); await loadSuspensions(); notice("已儲存停約時段。")
         } catch (err) { notice(err.message) }
