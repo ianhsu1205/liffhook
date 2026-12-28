@@ -56,6 +56,7 @@
             <label for="suspensionMessage">停約通知訊息</label><textarea id="suspensionMessage" maxlength="2000" required></textarea>
             <label for="suspensionImageFile">停約圖片（選填，JPEG/PNG，最多 10 MB）</label>
             <input id="suspensionImageFile" type="file" accept="image/jpeg,image/png" onchange="uploadSuspensionImage(this)" />
+            <p>圖片上傳完成後，請按「儲存」套用到停約時段。</p>
             <img id="suspensionImagePreview" class="line-preview-image" alt="停約圖片預覽" hidden />
             <button type="button" onclick="clearSuspensionImage()">移除圖片</button>
             <button id="suspensionSave" type="submit">儲存</button><button type="button" id="clear">清除</button>
@@ -189,7 +190,7 @@
           const result = await api("/images", { method: "POST", body: form })
           if (uploadId !== suspensionImageUploadId) return
           setSuspensionImage(result.imageUrl, result.previewImageUrl)
-          notice("停約圖片已上傳。")
+          notice("停約圖片已上傳，請按「儲存」套用到停約時段。")
         } catch (err) {
           if (uploadId === suspensionImageUploadId) {
             setSuspensionImage(previousImageUrl, previousPreviewUrl)
