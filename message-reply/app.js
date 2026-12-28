@@ -1,26 +1,25 @@
 // Line 訊息自動回覆管理系統 JavaScript
 
-// 設定 API 基礎路徑 (參考 busLeave.html 的方式)
-const base_url = (() => {
+// 設定 API 基礎路徑 (參考 delayTripQuery.html 的方式)
+const API_BASE = (() => {
   // 檢查是否為本地開發環境
   if (
     window.location.hostname === "localhost" ||
     window.location.hostname === "127.0.0.1"
   ) {
-    return window.location.origin + "/";
+    return window.location.origin + "/api";
   }
   // 生產環境使用指定的後端地址
-  return "https://35.221.146.143.nip.io/linehook/";
+  return "https://35.221.146.143.nip.io/linehook";
 })();
-
-// API 端點
-const API_BASE = `${base_url}MessageAutoReply`;
 
 // JWT Token (需要登入後取得)
 let authToken = '';
 
 // 當前編輯的規則
 let currentRule = null;
+let replyImageUploadId = 0;
+let replyImageUploading = false;
 
 // 頁面載入完成後執行
 document.addEventListener('DOMContentLoaded', function() {
@@ -54,7 +53,7 @@ async function loadRules() {
     try {
         showLoading();
         
-        const response = await fetch(API_BASE, {
+        const response = await fetch(`${API_BASE}/MessageAutoReply`, {
             headers: {
                 'Authorization': `Bearer ${authToken}`,
                 'Content-Type': 'application/json'
@@ -186,6 +185,7 @@ function resetForm() {
     document.getElementById('priority').value = '100';
     document.getElementById('replyMessageType').value = 'text';
     document.getElementById('handlerType').value = 'Reply';
+    removeReplyImage();
     handleTypeChange();
     replyTypeChange();
 }
@@ -193,7 +193,7 @@ function resetForm() {
 // 載入規則資料
 async function loadRuleData(ruleId) {
     try {
-        const response = await fetch(`${API_BASE}/${ruleId}`, {
+        const response = await fetch(`${API_BASE}/MessageAutoReply/${ruleId}`, {
             headers: {
                 'Authorization': `Bearer ${authToken}`,
                 'Content-Type': 'application/json'
@@ -225,6 +225,11 @@ function fillForm(rule) {
     // Reply 相關
     document.getElementById('replyMessageType').value = rule.replyMessageType || 'text';
     document.getElementById('replyMessage').value = rule.replyMessage || '';
+    document.getElementById('replyImageUrl').value = rule.replyImageUrl || '';
+    document.getElementById('replyImagePreviewUrl').value = rule.replyImagePreviewUrl || '';
+    const imagePreview = document.getElementById('replyImagePreview');
+    imagePreview.src = rule.replyImageUrl || '';
+    imagePreview.hidden = !rule.replyImageUrl;
     document.getElementById('flexMessageJson').value = rule.flexMessageJson || '';
 
     // Function 相關
@@ -254,6 +259,7 @@ function fillForm(rule) {
 // 處理器類型改變
 function handleTypeChange() {
     const type = document.getElementById('handlerType').value;
+    document.getElementById('replyPreviewButton').hidden = type !== 'Reply';
     
     // 切換到對應的 Tab
     if (type === 'Reply') {
@@ -269,15 +275,122 @@ function handleTypeChange() {
 function replyTypeChange() {
     const type = document.getElementById('replyMessageType').value;
     const textSection = document.getElementById('textReplySection');
+    const imageSection = document.getElementById('imageReplySection');
     const flexSection = document.getElementById('flexReplySection');
-    
-    if (type === 'flex') {
-        textSection.style.display = 'none';
-        flexSection.style.display = 'block';
-    } else {
-        textSection.style.display = 'block';
-        flexSection.style.display = 'none';
+    textSection.style.display = type === 'text' || type === 'image' ? 'block' : 'none';
+    imageSection.style.display = type === 'image' ? 'block' : 'none';
+    flexSection.style.display = type === 'flex' ? 'block' : 'none';
+}
+
+async function uploadReplyImage(input) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    const uploadId = ++replyImageUploadId;
+    replyImageUploading = true;
+    document.getElementById('replyPreviewButton').disabled = true;
+    try {
+        const previewFile = await prepareLineImagePreview(file);
+        const form = new FormData();
+        form.append('originalFile', file);
+        form.append('previewFile', previewFile);
+        const response = await fetch(`${API_BASE}/MessageAutoReply/images`, {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${authToken}` },
+            body: form
+        });
+        if (!response.ok) {
+            let message = await response.text();
+            try { message = JSON.parse(message).message || message; } catch (_) {}
+            throw new Error(message || `圖片上傳失敗（${response.status}）`);
+        }
+        const result = await response.json();
+        if (uploadId !== replyImageUploadId) return;
+        document.getElementById('replyImageUrl').value = result.imageUrl;
+        document.getElementById('replyImagePreviewUrl').value = result.previewImageUrl;
+        const image = document.getElementById('replyImagePreview');
+        image.src = result.imageUrl;
+        image.hidden = false;
+    } catch (error) {
+        if (uploadId === replyImageUploadId) {
+            removeReplyImage();
+            alert(`圖片上傳失敗：${error.message}`);
+        }
+    } finally {
+        if (uploadId === replyImageUploadId) {
+            replyImageUploading = false;
+            document.getElementById('replyPreviewButton').disabled = false;
+        }
     }
+}
+
+function removeReplyImage() {
+    replyImageUploadId++;
+    replyImageUploading = false;
+    const file = document.getElementById('replyImageFile');
+    if (file) file.value = '';
+    const image = document.getElementById('replyImagePreview');
+    if (image) {
+        image.removeAttribute('src');
+        image.hidden = true;
+    }
+    const imageUrl = document.getElementById('replyImageUrl');
+    const previewUrl = document.getElementById('replyImagePreviewUrl');
+    if (imageUrl) imageUrl.value = '';
+    if (previewUrl) previewUrl.value = '';
+    const previewButton = document.getElementById('replyPreviewButton');
+    if (previewButton) previewButton.disabled = false;
+}
+
+function previewReply() {
+    if (document.getElementById('handlerType').value !== 'Reply') return;
+    if (replyImageUploading) {
+        alert('圖片仍在上傳，請稍候再預覽。');
+        return;
+    }
+    const type = document.getElementById('replyMessageType').value;
+    const text = document.getElementById('replyMessage').value.trim();
+    const content = document.getElementById('replyPreviewContent');
+    content.replaceChildren();
+
+    if (type === 'flex') {
+        try {
+            const preview = document.createElement('pre');
+            preview.textContent = JSON.stringify(JSON.parse(document.getElementById('flexMessageJson').value), null, 2);
+            content.append(preview);
+        } catch (_) {
+            alert('Flex Message JSON 格式錯誤。');
+            return;
+        }
+    } else {
+        const bubble = document.createElement('div');
+        bubble.className = 'line-preview-bubble';
+        if (text) {
+            const textNode = document.createElement('div');
+            textNode.textContent = text;
+            bubble.append(textNode);
+        }
+        if (type === 'image') {
+            const imageUrl = document.getElementById('replyImageUrl').value;
+            if (!imageUrl) {
+                alert('請先上傳回覆圖片。');
+                return;
+            }
+            const image = document.createElement('img');
+            image.className = 'line-preview-image';
+            image.src = imageUrl;
+            image.alt = '回覆圖片';
+            bubble.append(image);
+        } else if (!text) {
+            alert('請先輸入回覆文字。');
+            return;
+        }
+        content.append(bubble);
+    }
+    document.getElementById('replyPreviewModal').hidden = false;
+}
+
+function closeReplyPreview() {
+    document.getElementById('replyPreviewModal').hidden = true;
 }
 
 // 切換 Tab
@@ -375,9 +488,26 @@ async function saveRule() {
             if (replyType === 'text') {
                 data.replyMessage = document.getElementById('replyMessage').value.trim();
                 data.flexMessageJson = null;
+                data.replyImageUrl = null;
+                data.replyImagePreviewUrl = null;
+            } else if (replyType === 'image') {
+                if (replyImageUploading) {
+                    alert('圖片仍在上傳，請稍候再儲存。');
+                    return;
+                }
+                data.replyMessage = document.getElementById('replyMessage').value.trim() || null;
+                data.flexMessageJson = null;
+                data.replyImageUrl = document.getElementById('replyImageUrl').value;
+                data.replyImagePreviewUrl = document.getElementById('replyImagePreviewUrl').value;
+                if (!data.replyImageUrl || !data.replyImagePreviewUrl) {
+                    alert('請先上傳回覆圖片。');
+                    return;
+                }
             } else {
                 data.replyMessage = null;
                 data.flexMessageJson = document.getElementById('flexMessageJson').value.trim();
+                data.replyImageUrl = null;
+                data.replyImagePreviewUrl = null;
                 
                 // 驗證 JSON 格式
                 try {
@@ -391,12 +521,16 @@ async function saveRule() {
             data.replyMessageType = 'text';
             data.replyMessage = null;
             data.flexMessageJson = null;
+            data.replyImageUrl = null;
+            data.replyImagePreviewUrl = null;
             data.handlerAction = document.getElementById('handlerAction').value.trim();
             data.handlerParameters = document.getElementById('handlerParameters').value.trim();
         } else if (handlerType === 'ApiCall') {
             data.replyMessageType = 'text';
             data.replyMessage = null;
             data.flexMessageJson = null;
+            data.replyImageUrl = null;
+            data.replyImagePreviewUrl = null;
             data.handlerAction = null;
             
             // 組合 API 設定
@@ -441,7 +575,7 @@ async function saveRule() {
         }
 
         // 發送請求
-        const url = ruleId ? `${API_BASE}/${ruleId}` : API_BASE;
+        const url = ruleId ? `${API_BASE}/MessageAutoReply/${ruleId}` : `${API_BASE}/MessageAutoReply`;
         const method = ruleId ? 'PUT' : 'POST';
         
         if (ruleId) {
@@ -483,7 +617,7 @@ async function toggleRule(ruleId, currentStatus) {
     }
 
     try {
-        const response = await fetch(`${API_BASE}/${ruleId}/toggle`, {
+        const response = await fetch(`${API_BASE}/MessageAutoReply/${ruleId}/toggle`, {
             method: 'PATCH',
             headers: {
                 'Authorization': `Bearer ${authToken}`,
@@ -509,7 +643,7 @@ async function deleteRule(ruleId) {
     }
 
     try {
-        const response = await fetch(`${API_BASE}/${ruleId}`, {
+        const response = await fetch(`${API_BASE}/MessageAutoReply/${ruleId}`, {
             method: 'DELETE',
             headers: {
                 'Authorization': `Bearer ${authToken}`,
@@ -559,4 +693,3 @@ window.onclick = function(event) {
         closeModal();
     }
 }
-
